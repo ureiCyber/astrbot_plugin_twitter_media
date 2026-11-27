@@ -1,0 +1,74 @@
+{
+  "auto_detect_enabled": {
+    "type": "bool",
+    "description": "自动检测群消息中的推特 / X 链接与分享卡片",
+    "default": true
+  },
+  "max_links_per_message": {
+    "type": "int",
+    "description": "单条群消息最多自动处理的推文链接数量（1-3）",
+    "default": 1
+  },
+  "dedupe_seconds": {
+    "type": "int",
+    "description": "同一群内相同推文 ID 的防重复秒数",
+    "hint": "默认 60 秒；设为 0 可关闭防重复。",
+    "default": 60
+  },
+  "proxy_url": {
+    "type": "string",
+    "description": "可选：访问 FxTwitter / VxTwitter 及下载推特媒体使用的 HTTP/HTTPS 代理",
+    "hint": "示例：http://127.0.0.1:7890。留空则直连，不使用系统环境变量代理。",
+    "default": ""
+  },
+  "request_timeout_seconds": {
+    "type": "int",
+    "description": "推文接口与图片下载超时秒数（5-120）",
+    "default": 25
+  },
+  "send_video_enabled": {
+    "type": "bool",
+    "description": "遇到包含视频或 GIF 的推文时尝试下载并发送视频",
+    "hint": "关闭时仅发送封面图与原推链接提示。",
+    "default": true
+  },
+  "video_download_timeout_seconds": {
+    "type": "int",
+    "description": "单个视频 / GIF 下载超时秒数（10-300）",
+    "default": 60
+  },
+  "max_video_mb": {
+    "type": "int",
+    "description": "允许下载发送的单个视频 / GIF 最大体积（MiB，1-100）",
+    "hint": "超过上限时自动回退为封面图和原推链接提示。",
+    "default": 30
+  },
+  "include_quote_tweet": {
+    "type": "bool",
+    "description": "转发推文时一并附上引用推文（Quote Tweet）的正文与媒体",
+    "default": true
+  },
+  "allow_nsfw": {
+    "type": "bool",
+    "description": "允许发送标记为敏感内容（NSFW）的推文媒体",
+    "hint": "默认关闭；关闭时对标记为敏感的推文仅提示而不发送图片或视频。",
+    "default": false
+  },
+  "forward_sender_uin": {
+    "type": "string",
+    "description": "可选：多图合并转发节点使用的 QQ 号",
+    "hint": "留空则自动使用机器人自身 ID（获取不到时使用 10000）。",
+    "default": ""
+  },
+  "forward_sender_name": {
+    "type": "string",
+    "description": "可选：多图合并转发节点显示的发送者昵称",
+    "hint": "留空则自动使用推文作者昵称。",
+    "default": ""
+  },
+  "max_concurrency": {
+    "type": "int",
+    "description": "同时处理推文的最大并发数（1-4）",
+    "default": 2
+  }
+}

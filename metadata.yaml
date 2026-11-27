@@ -6,7 +6,7 @@ desc: |
   通过 FxTwitter（并自动回退 VxTwitter）获取推文正文、引用推文与高清媒体：
   单图推文以图文形式直接回复发送；多图推文自动拆分为合并转发消息；
   包含视频或 GIF 的推文会尝试下载并发送视频，超限或失败时自动回退为封面图提示。
-version: 0.1.0
+version: 0.1.1
 author: キツネの嫁入り
 repo: https://github.com/ureiCyber/astrbot_plugin_twitter_media
 astrbot_version: ">=4.0.0"

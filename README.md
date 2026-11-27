@@ -35,8 +35,8 @@ https://github.com/ureiCyber/astrbot_plugin_twitter_media
 仅需两个轻量依赖（无需浏览器内核）：
 
 ```text
-aiohttp>=3.9,<4
-Pillow>=11.2.1,<13
+aiohttp>=3.9
+Pillow>=10.0.0
 ```
 
 ## 配置项说明

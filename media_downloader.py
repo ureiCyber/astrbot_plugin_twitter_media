@@ -31,7 +31,7 @@ DEFAULT_MAX_VIDEO_BYTES = 30 * 1024 * 1024
 MAX_REDIRECTS = 5
 READ_CHUNK_BYTES = 64 * 1024
 DEFAULT_USER_AGENT = (
-    "astrbot-plugin-twitter-media/0.1.0 "
+    "astrbot-plugin-twitter-media/0.1.1 "
     "(+https://github.com/ureiCyber/astrbot_plugin_twitter_media)"
 )
 

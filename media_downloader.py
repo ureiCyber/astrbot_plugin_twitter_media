@@ -31,7 +31,7 @@ DEFAULT_MAX_VIDEO_BYTES = 30 * 1024 * 1024
 MAX_REDIRECTS = 5
 READ_CHUNK_BYTES = 64 * 1024
 DEFAULT_USER_AGENT = (
-    "astrbot-plugin-twitter-media/0.1.1 "
+    "astrbot-plugin-twitter-media/0.1.2 "
     "(+https://github.com/ureiCyber/astrbot_plugin_twitter_media)"
 )
 
@@ -65,6 +65,8 @@ def parse_explicit_proxy(raw_proxy: str | None) -> ParsedProxy | None:
     text = str(raw_proxy or "").strip()
     if not text:
         return None
+    if "://" not in text:
+        text = f"http://{text}"
     parts = urlsplit(text)
     scheme = parts.scheme.lower()
     if scheme not in {"http", "https"}:

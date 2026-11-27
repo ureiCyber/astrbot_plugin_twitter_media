@@ -296,6 +296,48 @@ class TwitterPluginDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second, [])
         self.assertEqual(len(manual), 1)
 
+    def test_proxy_toggle_and_priority_resolution(self):
+        ctx_with_global = SimpleNamespace(
+            get_config=lambda: {"http_proxy": "http://127.0.0.1:7891"}
+        )
+
+        # Disabled switch forces direct even if plugin & global proxies are set
+        disabled_plugin = main.TwitterMediaPlugin(
+            ctx_with_global,
+            {"proxy_enabled": False, "proxy_url": "http://127.0.0.1:7890"},
+        )
+        self.assertEqual(disabled_plugin._resolve_proxy(), ("", "disabled"))
+
+        # Enabled + plugin proxy_url takes highest precedence
+        explicit_plugin = main.TwitterMediaPlugin(
+            ctx_with_global,
+            {"proxy_enabled": True, "proxy_url": "http://127.0.0.1:7890"},
+        )
+        self.assertEqual(
+            explicit_plugin._resolve_proxy(), ("http://127.0.0.1:7890", "plugin")
+        )
+
+        # Enabled + blank plugin proxy_url falls back to AstrBot global http_proxy
+        global_plugin = main.TwitterMediaPlugin(
+            ctx_with_global,
+            {"proxy_enabled": True, "proxy_url": ""},
+        )
+        self.assertEqual(
+            global_plugin._resolve_proxy(), ("http://127.0.0.1:7891", "astrbot")
+        )
+
+        # Enabled + no plugin/AstrBot proxy falls back to env/system proxy
+        plain_ctx = SimpleNamespace(get_config=lambda: {})
+        env_plugin = main.TwitterMediaPlugin(plain_ctx, {"proxy_enabled": True})
+        with patch.object(
+            main.TwitterMediaPlugin,
+            "_env_or_system_proxy",
+            return_value=("http://127.0.0.1:7892", "system"),
+        ):
+            self.assertEqual(
+                env_plugin._resolve_proxy(), ("http://127.0.0.1:7892", "system")
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

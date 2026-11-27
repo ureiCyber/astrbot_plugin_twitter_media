@@ -15,10 +15,16 @@
     "hint": "默认 60 秒；设为 0 可关闭防重复。",
     "default": 60
   },
+  "proxy_enabled": {
+    "type": "bool",
+    "description": "启用代理访问推特接口并下载图片/视频",
+    "hint": "默认开启。开启时优先使用下方 proxy_url；留空则自动读取 AstrBot 全局 http_proxy、环境变量（HTTPS_PROXY/HTTP_PROXY）或系统代理；关闭则强制直连。",
+    "default": true
+  },
   "proxy_url": {
     "type": "string",
-    "description": "可选：访问 FxTwitter / VxTwitter 及下载推特媒体使用的 HTTP/HTTPS 代理",
-    "hint": "示例：http://127.0.0.1:7890。留空则直连，不使用系统环境变量代理。",
+    "description": "可选：自定义 HTTP/HTTPS 代理地址（优先于全局与系统代理）",
+    "hint": "示例：http://127.0.0.1:7890。启用代理且此处留空时，自动回退读取 AstrBot 全局代理或系统代理。",
     "default": ""
   },
   "request_timeout_seconds": {

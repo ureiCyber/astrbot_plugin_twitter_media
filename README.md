@@ -48,7 +48,8 @@ Pillow>=10.0.0
 | `auto_detect_enabled` | `true` | 自动识别群消息中的推特链接与分享卡片 |
 | `max_links_per_message` | `1` | 单条群消息最多处理的推文链接数（1–3） |
 | `dedupe_seconds` | `60` | 同一群内相同推文 ID 的防重复秒数（0 为关闭） |
-| `proxy_url` | `""` | 可选 HTTP/HTTPS 代理（如 `http://127.0.0.1:7890`），用于访问接口与下载媒体 |
+| `proxy_enabled` | `true` | 启用代理开关；开启时优先用 `proxy_url`，留空自动读取 AstrBot 全局 `http_proxy` / 环境变量 / 系统代理；关闭则强制直连 |
+| `proxy_url` | `""` | 可选自定义 HTTP/HTTPS 代理（如 `http://127.0.0.1:7890`），优先级高于全局与系统代理 |
 | `request_timeout_seconds` | `25` | 推文接口与图片下载超时（秒） |
 | `send_video_enabled` | `true` | 包含视频 / GIF 时尝试下载并发送视频 |
 | `video_download_timeout_seconds` | `60` | 单个视频 / GIF 下载超时（秒） |

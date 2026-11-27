@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 import re
 import tempfile
 import time
+from urllib.request import getproxies
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
@@ -52,8 +54,51 @@ class TwitterMediaPlugin(Star):
             value = default
         return max(low, min(high, value))
 
-    def _proxy_url(self) -> str:
-        return str(self.config.get("proxy_url", "") or "").strip()
+    def _proxy_enabled(self) -> bool:
+        return bool(self.config.get("proxy_enabled", True))
+
+    def _astrbot_global_proxy(self) -> str:
+        get_config = getattr(self.context, "get_config", None)
+        if not callable(get_config):
+            return ""
+        try:
+            global_cfg = get_config()
+        except Exception:
+            return ""
+        if not isinstance(global_cfg, dict):
+            return ""
+        return str(global_cfg.get("http_proxy", "") or "").strip()
+
+    @staticmethod
+    def _env_or_system_proxy() -> tuple[str, str]:
+        for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+            value = str(os.environ.get(key, "") or "").strip()
+            if value:
+                return value, "env"
+        try:
+            system_proxies = getproxies()
+        except Exception:
+            system_proxies = {}
+        for key in ("https", "http"):
+            value = str(system_proxies.get(key, "") or "").strip()
+            if value:
+                return value, "system"
+        return "", "direct"
+
+    def _resolve_proxy(self) -> tuple[str, str]:
+        """Resolve effective proxy URL and source label ('plugin'|'astrbot'|'env'|'system'|'direct')."""
+        if not self._proxy_enabled():
+            return "", "disabled"
+
+        plugin_proxy = str(self.config.get("proxy_url", "") or "").strip()
+        if plugin_proxy:
+            return plugin_proxy, "plugin"
+
+        astrbot_proxy = self._astrbot_global_proxy()
+        if astrbot_proxy:
+            return astrbot_proxy, "astrbot"
+
+        return self._env_or_system_proxy()
 
     def _video_temp_dir(self) -> Path:
         return Path(tempfile.gettempdir()) / "astrbot_plugin_twitter_media"
@@ -73,8 +118,39 @@ class TwitterMediaPlugin(Star):
             self._owned_video_paths.pop(path, None)
 
     def _create_downloader(self) -> TwitterMediaDownloader:
+        proxy_url, proxy_source = self._resolve_proxy()
+        if proxy_url and proxy_source != "plugin":
+            # Gracefully ignore unsupported auto-detected proxy schemes (e.g. socks5)
+            # instead of failing the request; explicit plugin proxy_url stays strict.
+            try:
+                downloader = TwitterMediaDownloader(
+                    proxy_url=proxy_url,
+                    request_timeout_seconds=self._bounded_int(
+                        "request_timeout_seconds", 25, 5, 120
+                    ),
+                    video_timeout_seconds=self._bounded_int(
+                        "video_download_timeout_seconds", 60, 10, 300
+                    ),
+                    max_video_bytes=self._bounded_int("max_video_mb", 30, 1, 100)
+                    * 1024
+                    * 1024,
+                )
+            except ProxyConfigError as exc:
+                logger.warning(
+                    f"自动读取到的代理（来源={proxy_source}）不受支持，已回退直连：{exc}"
+                )
+                proxy_url = ""
+                proxy_source = "direct"
+            else:
+                logger.info(f"推特请求使用代理：source={proxy_source}")
+                return downloader
+
+        if proxy_url:
+            logger.info(f"推特请求使用代理：source={proxy_source}")
+        else:
+            logger.info(f"推特请求未使用代理：source={proxy_source}")
         return TwitterMediaDownloader(
-            proxy_url=self._proxy_url(),
+            proxy_url=proxy_url,
             request_timeout_seconds=self._bounded_int(
                 "request_timeout_seconds", 25, 5, 120
             ),

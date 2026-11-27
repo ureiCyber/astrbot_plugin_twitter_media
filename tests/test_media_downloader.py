@@ -51,9 +51,12 @@ class MediaDownloaderTests(unittest.IsolatedAsyncioTestCase):
         assert parsed is not None
         self.assertEqual(parsed.url, "http://127.0.0.1:7890")
         self.assertIsNotNone(parsed.auth)
+        bare = media_downloader.parse_explicit_proxy("127.0.0.1:7890")
+        assert bare is not None
+        self.assertEqual(bare.url, "http://127.0.0.1:7890")
         self.assertIsNone(media_downloader.parse_explicit_proxy(""))
 
-        for bad in ("socks5://127.0.0.1:1080", "http://127.0.0.1:7890/path", "not-a-url"):
+        for bad in ("socks5://127.0.0.1:1080", "http://127.0.0.1:7890/path", "http://"):
             with self.assertRaises(media_downloader.ProxyConfigError):
                 media_downloader.parse_explicit_proxy(bad)
 

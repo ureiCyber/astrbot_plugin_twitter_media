@@ -27,11 +27,11 @@ DEFAULT_VIDEO_TIMEOUT_SECONDS = 60.0
 DEFAULT_MAX_JSON_BYTES = 2 * 1024 * 1024
 DEFAULT_MAX_IMAGE_BYTES = 20 * 1024 * 1024
 DEFAULT_MAX_TOTAL_IMAGE_BYTES = 60 * 1024 * 1024
-DEFAULT_MAX_VIDEO_BYTES = 30 * 1024 * 1024
+DEFAULT_MAX_VIDEO_BYTES = 50 * 1024 * 1024
 MAX_REDIRECTS = 5
 READ_CHUNK_BYTES = 64 * 1024
 DEFAULT_USER_AGENT = (
-    "astrbot-plugin-twitter-media/0.1.2 "
+    "astrbot-plugin-twitter-media/0.1.3 "
     "(+https://github.com/ureiCyber/astrbot_plugin_twitter_media)"
 )
 
@@ -52,6 +52,17 @@ class ProxyConfigError(MediaDownloadError):
 
 class MediaTooLargeError(MediaDownloadError):
     """Raised when a remote image or video exceeds the configured byte cap."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        size_bytes: int | None = None,
+        limit_bytes: int | None = None,
+    ):
+        super().__init__(message)
+        self.size_bytes = size_bytes
+        self.limit_bytes = limit_bytes
 
 
 @dataclass(frozen=True)
@@ -180,7 +191,7 @@ class TwitterMediaDownloader:
         )
         self.max_video_bytes = max(
             1024 * 1024,
-            min(100 * 1024 * 1024, int(max_video_bytes)),
+            min(200 * 1024 * 1024, int(max_video_bytes)),
         )
         self._address_lookup = address_lookup or _system_address_lookup
         self._external_session = session
@@ -407,7 +418,12 @@ class TwitterMediaDownloader:
             content_length = _response_content_length(response)
             if content_length is not None and content_length > self.max_video_bytes:
                 limit_mb = self.max_video_bytes / (1024 * 1024)
-                raise MediaTooLargeError(f"视频体积超过上限（{limit_mb:.0f} MiB）。")
+                actual_mb = content_length / (1024 * 1024)
+                raise MediaTooLargeError(
+                    f"体积约 {actual_mb:.1f} MB，超过 {limit_mb:.0f} MB 上限。",
+                    size_bytes=content_length,
+                    limit_bytes=self.max_video_bytes,
+                )
 
             total = 0
             with temp_path.open("wb") as handle:
@@ -419,7 +435,9 @@ class TwitterMediaDownloader:
                     if total > self.max_video_bytes:
                         limit_mb = self.max_video_bytes / (1024 * 1024)
                         raise MediaTooLargeError(
-                            f"视频体积超过上限（{limit_mb:.0f} MiB）。"
+                            f"体积超过 {limit_mb:.0f} MB 上限。",
+                            size_bytes=total,
+                            limit_bytes=self.max_video_bytes,
                         )
                     handle.write(chunk)
 

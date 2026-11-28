@@ -4,17 +4,22 @@ import asyncio
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import time
+from urllib.parse import urlsplit
 from urllib.request import getproxies
+import uuid
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, filter
 import astrbot.api.message_components as Comp
 from astrbot.api.star import Context, Star
 
-from .image_safety import normalize_image_for_qq
+from .image_safety import normalize_image_for_qq, validate_qq_image
 from .media_downloader import (
+    IMAGE_ALLOWED_HOSTS,
+    VIDEO_ALLOWED_HOSTS,
     MediaDownloadError,
     MediaTooLargeError,
     ProxyConfigError,
@@ -117,8 +122,12 @@ class TwitterMediaPlugin(Star):
                 continue
             self._owned_video_paths.pop(path, None)
 
+    def _max_video_mb(self) -> int:
+        return self._bounded_int("max_video_mb", 50, 1, 200)
+
     def _create_downloader(self) -> TwitterMediaDownloader:
         proxy_url, proxy_source = self._resolve_proxy()
+        max_video_bytes = self._max_video_mb() * 1024 * 1024
         if proxy_url and proxy_source != "plugin":
             # Gracefully ignore unsupported auto-detected proxy schemes (e.g. socks5)
             # instead of failing the request; explicit plugin proxy_url stays strict.
@@ -131,9 +140,7 @@ class TwitterMediaPlugin(Star):
                     video_timeout_seconds=self._bounded_int(
                         "video_download_timeout_seconds", 60, 10, 300
                     ),
-                    max_video_bytes=self._bounded_int("max_video_mb", 30, 1, 100)
-                    * 1024
-                    * 1024,
+                    max_video_bytes=max_video_bytes,
                 )
             except ProxyConfigError as exc:
                 logger.warning(
@@ -157,9 +164,7 @@ class TwitterMediaPlugin(Star):
             video_timeout_seconds=self._bounded_int(
                 "video_download_timeout_seconds", 60, 10, 300
             ),
-            max_video_bytes=self._bounded_int("max_video_mb", 30, 1, 100)
-            * 1024
-            * 1024,
+            max_video_bytes=max_video_bytes,
         )
 
     @staticmethod
@@ -207,9 +212,13 @@ class TwitterMediaPlugin(Star):
             return [reply_cls(id=str(message_id).strip()), *chain]
         return list(chain)
 
+    def _multi_image_mode(self) -> str:
+        mode = str(self.config.get("multi_image_mode", "direct") or "direct").strip().lower()
+        return mode if mode in {"direct", "forward"} else "direct"
+
     def _forward_sender_identity(
         self, event: AstrMessageEvent, tweet: TweetData
-    ) -> tuple[int | str, str]:
+    ) -> tuple[str, str]:
         raw_uin = str(self.config.get("forward_sender_uin", "") or "").strip()
         if not raw_uin:
             get_self_id = getattr(event, "get_self_id", None)
@@ -224,14 +233,24 @@ class TwitterMediaPlugin(Star):
             ).strip()
         if not raw_uin:
             raw_uin = "10000"
-        uin: int | str = int(raw_uin) if raw_uin.isdigit() else raw_uin
 
         raw_name = str(self.config.get("forward_sender_name", "") or "").strip()
         if raw_name:
             name = raw_name
         else:
             name = f"{tweet.author_name} (@{tweet.author_screen_name})"
-        return uin, name
+        return raw_uin, name
+
+    def _build_direct_chain(
+        self,
+        event: AstrMessageEvent,
+        text: str,
+        images: list[bytes],
+    ) -> list[object]:
+        """Build a standard reply message with tweet text and all images."""
+        components: list[object] = [Comp.Plain(text)]
+        components.extend(Comp.Image.fromBytes(data) for data in images)
+        return self._with_reply(event, components)
 
     def _build_forward_chain(
         self,
@@ -245,9 +264,7 @@ class TwitterMediaPlugin(Star):
         node_cls = getattr(Comp, "Node", None)
         if node_cls is None:
             # Fallback for environments without forward Node support.
-            components: list[object] = [Comp.Plain(text)]
-            components.extend(Comp.Image.fromBytes(data) for data in images)
-            return self._with_reply(event, components)
+            return self._build_direct_chain(event, text, images)
 
         nodes = [node_cls(uin=uin, name=name, content=[Comp.Plain(text)])]
         for data in images:
@@ -278,6 +295,56 @@ class TwitterMediaPlugin(Star):
                 last_error = exc
         assert last_error is not None
         raise last_error
+
+    @staticmethod
+    def _is_gif_image_url(url: str) -> bool:
+        return urlsplit(str(url or "")).path.lower().endswith(".gif")
+
+    async def _convert_gif_mp4_to_gif(self, mp4_path: Path) -> bytes | None:
+        """Convert a Twitter tweet_video MP4 to a QQ-safe animated GIF when ffmpeg exists."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            return None
+
+        gif_path = mp4_path.parent / f"tw-gif-{uuid.uuid4().hex}.gif"
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                ffmpeg,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(mp4_path),
+                "-vf",
+                "fps=15,scale='min(480,iw)':-1:flags=lanczos,split[s0][s1];"
+                "[s0]palettegen=max_colors=128:stats_mode=diff[p];"
+                "[s1][p]paletteuse=dither=bayer:bayer_scale=3",
+                "-loop",
+                "0",
+                str(gif_path),
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await asyncio.wait_for(proc.communicate(), timeout=20.0)
+            if proc.returncode != 0 or not gif_path.exists():
+                return None
+            gif_bytes = await asyncio.to_thread(gif_path.read_bytes)
+            await asyncio.to_thread(validate_qq_image, gif_bytes)
+            return gif_bytes
+        except Exception:
+            if proc is not None and proc.returncode is None:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
+            return None
+        finally:
+            try:
+                gif_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     async def _download_thumbnail_fallback(
         self,
@@ -348,52 +415,88 @@ class TwitterMediaPlugin(Star):
                         else:
                             image_bytes_list.append(item)
                     if failed_photos:
-                        notes.append(f"有 {failed_photos} 张图片下载失败，可查看原推。")
+                        notes.append(f"有 {failed_photos} 张图片下载失败。")
 
                 downloaded_videos: list[Path] = []
                 if videos:
-                    if not send_video_enabled:
-                        notes.append("推文包含视频/GIF（已关闭视频发送），已尽量附带封面图。")
-                        for video in videos:
+                    video_dir = self._video_temp_dir()
+                    for index, video in enumerate(videos, start=1):
+                        label = "GIF" if video.kind == "gif" else "视频"
+                        prefix = f"第 {index} 个{label}" if len(videos) > 1 else label
+                        if not send_video_enabled:
+                            if video.url:
+                                notes.append(
+                                    f"{prefix}（已关闭视频发送），直链：{video.url}"
+                                )
+                            else:
+                                notes.append(f"{prefix}（已关闭视频发送），已尽量附带封面图。")
                             thumb = await self._download_thumbnail_fallback(
                                 downloader, video
                             )
                             if thumb is not None:
                                 image_bytes_list.append(thumb)
-                    else:
-                        video_dir = self._video_temp_dir()
-                        for index, video in enumerate(videos, start=1):
-                            label = "GIF" if video.kind == "gif" else "视频"
-                            prefix = f"第 {index} 个{label}" if len(videos) > 1 else label
-                            if not video.url:
-                                notes.append(f"{prefix}缺少可下载直链，已尝试附带封面图。")
+                            continue
+
+                        if not video.url:
+                            notes.append(f"{prefix}缺少可下载直链，已尝试附带封面图。")
+                            thumb = await self._download_thumbnail_fallback(
+                                downloader, video
+                            )
+                            if thumb is not None:
+                                image_bytes_list.append(thumb)
+                            continue
+
+                        if video.kind == "gif" and self._is_gif_image_url(video.url):
+                            try:
+                                raw_gif = await downloader.download_image(
+                                    video.url,
+                                    allowed_hosts=IMAGE_ALLOWED_HOSTS | VIDEO_ALLOWED_HOSTS,
+                                )
+                                normalized_gif = await asyncio.to_thread(
+                                    normalize_image_for_qq, raw_gif
+                                )
+                                image_bytes_list.append(normalized_gif)
+                                continue
+                            except Exception as exc:
+                                logger.warning(f"推特 GIF 图片下载失败：{exc}")
+                                notes.append(f"{prefix}下载失败，直链：{video.url}")
                                 thumb = await self._download_thumbnail_fallback(
                                     downloader, video
                                 )
                                 if thumb is not None:
                                     image_bytes_list.append(thumb)
                                 continue
-                            try:
-                                video_path = await downloader.download_video_to_file(
-                                    video.url, dest_dir=video_dir
-                                )
-                                self._owned_video_paths[str(video_path)] = time.monotonic()
-                                downloaded_videos.append(video_path)
-                            except MediaTooLargeError as exc:
-                                notes.append(f"{prefix}{exc}已尝试附带封面图，请查看原推。")
-                                thumb = await self._download_thumbnail_fallback(
-                                    downloader, video
-                                )
-                                if thumb is not None:
-                                    image_bytes_list.append(thumb)
-                            except (MediaDownloadError, OSError) as exc:
-                                logger.warning(f"推特{prefix}下载失败：{exc}")
-                                notes.append(f"{prefix}下载失败，已尝试附带封面图，请查看原推。")
-                                thumb = await self._download_thumbnail_fallback(
-                                    downloader, video
-                                )
-                                if thumb is not None:
-                                    image_bytes_list.append(thumb)
+
+                        try:
+                            video_path = await downloader.download_video_to_file(
+                                video.url, dest_dir=video_dir
+                            )
+                            if video.kind == "gif":
+                                gif_bytes = await self._convert_gif_mp4_to_gif(video_path)
+                                if gif_bytes is not None:
+                                    try:
+                                        video_path.unlink(missing_ok=True)
+                                    except OSError:
+                                        pass
+                                    image_bytes_list.append(gif_bytes)
+                                    continue
+                            self._owned_video_paths[str(video_path)] = time.monotonic()
+                            downloaded_videos.append(video_path)
+                        except MediaTooLargeError as exc:
+                            notes.append(f"{prefix}{exc}未发送视频，直链：{video.url}")
+                            thumb = await self._download_thumbnail_fallback(
+                                downloader, video
+                            )
+                            if thumb is not None:
+                                image_bytes_list.append(thumb)
+                        except (MediaDownloadError, OSError) as exc:
+                            logger.warning(f"推特{prefix}下载失败：{exc}")
+                            notes.append(f"{prefix}下载失败，直链：{video.url}")
+                            thumb = await self._download_thumbnail_fallback(
+                                downloader, video
+                            )
+                            if thumb is not None:
+                                image_bytes_list.append(thumb)
 
                 text = format_tweet_text(
                     tweet,
@@ -402,21 +505,17 @@ class TwitterMediaPlugin(Star):
                 )
 
                 chains: list[list[object]] = []
-                if len(image_bytes_list) == 0:
-                    chains.append(self._with_reply(event, [Comp.Plain(text)]))
-                elif len(image_bytes_list) == 1:
+                use_forward = (
+                    len(image_bytes_list) >= 2
+                    and self._multi_image_mode() == "forward"
+                )
+                if use_forward:
                     chains.append(
-                        self._with_reply(
-                            event,
-                            [
-                                Comp.Plain(text),
-                                Comp.Image.fromBytes(image_bytes_list[0]),
-                            ],
-                        )
+                        self._build_forward_chain(event, tweet, text, image_bytes_list)
                     )
                 else:
                     chains.append(
-                        self._build_forward_chain(event, tweet, text, image_bytes_list)
+                        self._build_direct_chain(event, text, image_bytes_list)
                     )
 
                 video_cls = getattr(Comp, "Video", None)
@@ -428,7 +527,7 @@ class TwitterMediaPlugin(Star):
                     "推特解析完成："
                     f"tweet_id={tweet.tweet_id}, provider={tweet.provider}, "
                     f"images={len(image_bytes_list)}, videos={len(downloaded_videos)}, "
-                    f"mode={'forward' if len(image_bytes_list) >= 2 else 'direct'}。"
+                    f"mode={'forward' if use_forward else 'direct'}。"
                 )
                 return chains
 

@@ -4,9 +4,10 @@ short_desc: 免登录自动识别群消息中的推特/X链接，直接转发推
 desc: |
   免登录自动识别群消息中的 X / Twitter 链接（支持 x.com、twitter.com、fxtwitter.com、vxtwitter.com 等与 QQ 分享卡片），
   通过 FxTwitter（并自动回退 VxTwitter）获取推文正文、引用推文与高清媒体：
-  单图推文以图文形式直接回复发送；多图推文自动拆分为合并转发消息；
-  包含视频或 GIF 的推文会尝试下载并发送视频，超限或失败时自动回退为封面图提示。
-version: 0.1.2
+  图文推文默认在同一条回复消息中直发正文与全部图片（可选切换为合并转发）；
+  包含 GIF 的推文优先以原生动图展示（无 ffmpeg 时自动回退 MP4 视频）；
+  包含视频的推文支持自定义体积上限（默认 50 MB），超限时改为发送视频直链与封面图。
+version: 0.1.3
 author: キツネの嫁入り
 repo: https://github.com/ureiCyber/astrbot_plugin_twitter_media
 astrbot_version: ">=4.0.0"

@@ -103,7 +103,7 @@ def _highest_quality_jpeg(image: Image.Image) -> tuple[bytes | None, int]:
 
 
 def validate_qq_image(encoded: bytes) -> None:
-    """Verify final JPEG bytes against all QQ dimension, pixel, and size caps."""
+    """Verify final JPEG/GIF bytes against all QQ dimension, pixel, and size caps."""
     try:
         view = memoryview(encoded)
     except TypeError as exc:
@@ -115,8 +115,8 @@ def validate_qq_image(encoded: bytes) -> None:
 
     try:
         with Image.open(BytesIO(encoded_bytes)) as decoded:
-            if decoded.format != "JPEG":
-                raise ValueError("编码结果不是有效的 JPEG 图片。")
+            if decoded.format not in {"JPEG", "GIF"}:
+                raise ValueError("编码结果不是有效的 JPEG/GIF 图片。")
             width, height = decoded.size
             if width <= 0 or height <= 0:
                 raise ValueError("图片尺寸无效。")
@@ -129,14 +129,43 @@ def validate_qq_image(encoded: bytes) -> None:
         raise ValueError("无法解码目标图片。") from exc
 
 
-def normalize_image_for_qq(image_bytes: bytes) -> bytes:
-    """Normalize downloaded tweet image bytes into a QQ-safe JPEG."""
+def _has_non_default_orientation(source: Image.Image) -> bool:
+    """Return True when EXIF specifies a rotation or flip that needs baking."""
     try:
-        with Image.open(BytesIO(image_bytes)) as source:
+        exif = source.getexif()
+    except Exception:
+        return False
+    orientation = exif.get(274) if exif else None
+    return orientation is not None and orientation != 1
+
+
+def normalize_image_for_qq(image_bytes: bytes) -> bytes:
+    """Normalize downloaded tweet image bytes into a QQ-safe JPEG or animated GIF."""
+    raw_bytes = memoryview(image_bytes).tobytes()
+    try:
+        with Image.open(BytesIO(raw_bytes)) as source:
             # Verify dimensions before full pixel allocation against decompression bombs.
             source_w, source_h = source.size
             if source_w <= 0 or source_h <= 0:
                 raise ValueError("图片尺寸无效。")
+            within_caps = (
+                max(source_w, source_h) <= MAX_IMAGE_DIMENSION
+                and source_w * source_h <= MAX_IMAGE_PIXELS
+                and len(raw_bytes) <= MAX_IMAGE_BYTES
+            )
+            if source.format == "GIF" and within_caps:
+                source.load()
+                validate_qq_image(raw_bytes)
+                return raw_bytes
+            if (
+                source.format == "JPEG"
+                and source.mode in {"RGB", "L"}
+                and not _has_non_default_orientation(source)
+                and within_caps
+            ):
+                source.load()
+                validate_qq_image(raw_bytes)
+                return raw_bytes
             image = _to_rgb(source)
     except (OSError, UnidentifiedImageError) as exc:
         raise ValueError("下载内容不是有效的图片格式。") from exc

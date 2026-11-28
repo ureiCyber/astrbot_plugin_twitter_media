@@ -34,8 +34,8 @@
   },
   "send_video_enabled": {
     "type": "bool",
-    "description": "遇到包含视频或 GIF 的推文时尝试下载并发送视频",
-    "hint": "关闭时仅发送封面图与原推链接提示。",
+    "description": "遇到包含视频或 GIF 的推文时尝试下载并发送",
+    "hint": "关闭时仅发送封面图与视频直链。",
     "default": true
   },
   "video_download_timeout_seconds": {
@@ -45,9 +45,9 @@
   },
   "max_video_mb": {
     "type": "int",
-    "description": "允许下载发送的单个视频 / GIF 最大体积（MiB，1-100）",
-    "hint": "超过上限时自动回退为封面图和原推链接提示。",
-    "default": 30
+    "description": "允许直接发送的单个视频最大体积（MB，1-200）",
+    "hint": "默认 50 MB；超过该大小时不发送视频文件，改为发送视频直链与封面图。",
+    "default": 50
   },
   "include_quote_tweet": {
     "type": "bool",
@@ -60,15 +60,22 @@
     "hint": "默认关闭；关闭时对标记为敏感的推文仅提示而不发送图片或视频。",
     "default": false
   },
+  "multi_image_mode": {
+    "type": "string",
+    "description": "多图推文（≥2 张图片）发送方式",
+    "hint": "direct（推荐）：图文合并在同一条普通回复消息中直发，兼容性最好；forward：使用合并转发节点发送（部分 QQNT / OneBot 协议端中图片节点可能显示为“该消息类型暂不支持查看”）。",
+    "options": ["direct", "forward"],
+    "default": "direct"
+  },
   "forward_sender_uin": {
     "type": "string",
-    "description": "可选：多图合并转发节点使用的 QQ 号",
+    "description": "可选：多图合并转发节点使用的 QQ 号（仅 forward 模式生效）",
     "hint": "留空则自动使用机器人自身 ID（获取不到时使用 10000）。",
     "default": ""
   },
   "forward_sender_name": {
     "type": "string",
-    "description": "可选：多图合并转发节点显示的发送者昵称",
+    "description": "可选：多图合并转发节点显示的发送者昵称（仅 forward 模式生效）",
     "hint": "留空则自动使用推文作者昵称。",
     "default": ""
   },

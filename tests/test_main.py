@@ -106,13 +106,55 @@ class TwitterPluginDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([c.type for c in chain], ["Reply", "Plain", "Image"])
         self.assertEqual(chain[0].id, "9527")
         self.assertIn("单图推文测试", chain[1].text)
+        self.assertNotIn("原推：", chain[1].text)
         with Image.open(BytesIO(chain[2].data)) as decoded:
             self.assertEqual(decoded.format, "JPEG")
 
-    async def test_multi_photo_splits_into_merged_forward_nodes(self):
+    async def test_multi_photo_sends_directly_in_one_reply_chain_by_default(self):
         tweet = twitter_api.TweetData(
             tweet_id="1002",
             url="https://x.com/bob/status/1002",
+            author_name="Bob",
+            author_screen_name="bob",
+            created_at="2026-11-28 00:01",
+            text="三图直发测试",
+            photos=(
+                twitter_api.TweetMedia(kind="photo", url="https://pbs.twimg.com/media/1.jpg?name=orig"),
+                twitter_api.TweetMedia(kind="photo", url="https://pbs.twimg.com/media/2.jpg?name=orig"),
+                twitter_api.TweetMedia(kind="photo", url="https://pbs.twimg.com/media/3.jpg?name=orig"),
+            ),
+        )
+        plugin = self._plugin()
+        event = _FakeEvent("https://twitter.com/bob/status/1002", message_id=8888)
+        fake_dl = AsyncMock()
+        fake_dl.__aenter__.return_value = fake_dl
+        fake_dl.download_image = AsyncMock(
+            side_effect=[_png_bytes((200, 10, 10)), _png_bytes((10, 200, 10)), _png_bytes((10, 10, 200))]
+        )
+
+        with (
+            patch.object(plugin, "_create_downloader", return_value=fake_dl),
+            patch.object(main, "fetch_tweet", AsyncMock(return_value=tweet)),
+        ):
+            results = await _collect(plugin.detect_twitter_link(event))
+
+        self.assertTrue(event.stopped)
+        self.assertEqual(event.sent, [])
+        self.assertEqual(len(results), 1)
+        kind, chain = results[0]
+        self.assertEqual(kind, "chain")
+        self.assertEqual(
+            [c.type for c in chain],
+            ["Reply", "Plain", "Image", "Image", "Image"],
+        )
+        self.assertEqual(chain[0].id, "8888")
+        self.assertIn("三图直发测试", chain[1].text)
+        self.assertNotIn("原推：", chain[1].text)
+
+    async def test_multi_photo_splits_into_merged_forward_nodes_when_configured(self):
+        tweet = twitter_api.TweetData(
+            tweet_id="10021",
+            url="https://x.com/bob/status/10021",
             author_name="Bob",
             author_screen_name="bob",
             created_at="2026-11-28 00:01",
@@ -123,8 +165,8 @@ class TwitterPluginDeliveryTests(unittest.IsolatedAsyncioTestCase):
                 twitter_api.TweetMedia(kind="photo", url="https://pbs.twimg.com/media/3.jpg?name=orig"),
             ),
         )
-        plugin = self._plugin()
-        event = _FakeEvent("https://twitter.com/bob/status/1002")
+        plugin = self._plugin(multi_image_mode="forward")
+        event = _FakeEvent("https://twitter.com/bob/status/10021")
         fake_dl = AsyncMock()
         fake_dl.__aenter__.return_value = fake_dl
         fake_dl.download_image = AsyncMock(
@@ -148,7 +190,8 @@ class TwitterPluginDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(nodes), 4)
         self.assertEqual([c.type for c in nodes[0].content], ["Plain"])
         self.assertIn("三图合并转发测试", nodes[0].content[0].text)
-        self.assertEqual(nodes[0].uin, 10086)
+        self.assertNotIn("原推：", nodes[0].content[0].text)
+        self.assertEqual(nodes[0].uin, "10086")
         self.assertEqual(nodes[0].name, "Bob (@bob)")
         for idx in range(1, 4):
             self.assertEqual([c.type for c in nodes[idx].content], ["Image"])
@@ -198,7 +241,8 @@ class TwitterPluginDeliveryTests(unittest.IsolatedAsyncioTestCase):
             await plugin.terminate()
             self.assertFalse(video_file.exists())
 
-    async def test_oversized_video_falls_back_to_thumbnail_and_note(self):
+    async def test_oversized_video_falls_back_to_direct_link_and_thumbnail(self):
+        video_url = "https://video.twimg.com/ext_tw_video/1004/huge.mp4"
         tweet = twitter_api.TweetData(
             tweet_id="1004",
             url="https://x.com/dave/status/1004",
@@ -208,18 +252,23 @@ class TwitterPluginDeliveryTests(unittest.IsolatedAsyncioTestCase):
             text="超大视频推文",
             videos=(
                 twitter_api.TweetMedia(
-                    kind="gif",
-                    url="https://video.twimg.com/tweet_video/1004.mp4",
-                    thumbnail_url="https://pbs.twimg.com/tweet_video_thumb/1004.jpg",
+                    kind="video",
+                    url=video_url,
+                    thumbnail_url="https://pbs.twimg.com/ext_tw_video_thumb/1004.jpg",
                 ),
             ),
         )
         plugin = self._plugin()
+        self.assertEqual(plugin._max_video_mb(), 50)
         event = _FakeEvent("https://x.com/dave/status/1004")
         fake_dl = AsyncMock()
         fake_dl.__aenter__.return_value = fake_dl
         fake_dl.download_video_to_file = AsyncMock(
-            side_effect=media_downloader.MediaTooLargeError("视频体积超过上限（30 MiB）。")
+            side_effect=media_downloader.MediaTooLargeError(
+                "体积约 68.4 MB，超过 50 MB 上限。",
+                size_bytes=int(68.4 * 1024 * 1024),
+                limit_bytes=50 * 1024 * 1024,
+            )
         )
         fake_dl.download_image = AsyncMock(return_value=_png_bytes())
 
@@ -232,7 +281,77 @@ class TwitterPluginDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event.sent, [])
         self.assertEqual(len(results), 1)
         self.assertEqual([c.type for c in results[0][1]], ["Reply", "Plain", "Image"])
-        self.assertIn("超过上限", results[0][1][1].text)
+        body = results[0][1][1].text
+        self.assertIn("50 MB", body)
+        self.assertIn(video_url, body)
+        self.assertNotIn("视频视频", body)
+
+    async def test_gif_mp4_converts_to_inline_gif_when_available_and_falls_back_to_video(self):
+        buf = BytesIO()
+        f1 = Image.new("RGB", (32, 32), (200, 30, 30))
+        f2 = Image.new("RGB", (32, 32), (30, 200, 30))
+        try:
+            f1.save(buf, format="GIF", save_all=True, append_images=[f2], duration=80, loop=0)
+        finally:
+            f1.close()
+            f2.close()
+        gif_bytes = buf.getvalue()
+
+        with TemporaryDirectory() as tmpdir:
+            gif_mp4_1 = Path(tmpdir) / "gif1.mp4"
+            gif_mp4_1.write_bytes(b"fake-gif-mp4-1")
+            gif_mp4_2 = Path(tmpdir) / "gif2.mp4"
+            gif_mp4_2.write_bytes(b"fake-gif-mp4-2")
+
+            tweet = twitter_api.TweetData(
+                tweet_id="10041",
+                url="https://x.com/giffer/status/10041",
+                author_name="Giffer",
+                author_screen_name="giffer",
+                created_at="2026-11-28 00:04",
+                text="动图推文",
+                videos=(
+                    twitter_api.TweetMedia(
+                        kind="gif",
+                        url="https://video.twimg.com/tweet_video/10041.mp4",
+                        thumbnail_url="https://pbs.twimg.com/tweet_video_thumb/10041.jpg",
+                    ),
+                ),
+            )
+            plugin = self._plugin(dedupe_seconds=0)
+            fake_dl = AsyncMock()
+            fake_dl.__aenter__.return_value = fake_dl
+            fake_dl.download_video_to_file = AsyncMock(side_effect=[gif_mp4_1, gif_mp4_2])
+
+            with (
+                patch.object(plugin, "_create_downloader", return_value=fake_dl),
+                patch.object(main, "fetch_tweet", AsyncMock(return_value=tweet)),
+                patch.object(plugin, "_convert_gif_mp4_to_gif", AsyncMock(return_value=gif_bytes)),
+            ):
+                event1 = _FakeEvent("https://x.com/giffer/status/10041")
+                results1 = await _collect(plugin.detect_twitter_link(event1))
+
+            # Converted to inline animated GIF image; temp MP4 deleted immediately.
+            self.assertEqual(event1.sent, [])
+            self.assertEqual([c.type for c in results1[0][1]], ["Reply", "Plain", "Image"])
+            self.assertEqual(results1[0][1][2].data, gif_bytes)
+            self.assertFalse(gif_mp4_1.exists())
+
+            with (
+                patch.object(plugin, "_create_downloader", return_value=fake_dl),
+                patch.object(main, "fetch_tweet", AsyncMock(return_value=tweet)),
+                patch.object(plugin, "_convert_gif_mp4_to_gif", AsyncMock(return_value=None)),
+            ):
+                event2 = _FakeEvent("https://x.com/giffer/status/10041")
+                results2 = await _collect(plugin.detect_twitter_link(event2))
+
+            # Without ffmpeg, cleanly falls back to sending the MP4 via Comp.Video.
+            self.assertEqual(len(event2.sent), 1)
+            self.assertEqual([c.type for c in results2[0][1]], ["Video"])
+            self.assertEqual(results2[0][1][0].path, str(gif_mp4_2))
+            self.assertTrue(gif_mp4_2.exists())
+            await plugin.terminate()
+            self.assertFalse(gif_mp4_2.exists())
 
     async def test_nsfw_hides_media_when_disallowed(self):
         tweet = twitter_api.TweetData(

@@ -132,7 +132,8 @@ class TweetFetchingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Alice (@alice)", formatted)
         self.assertIn("主推正文", formatted)
         self.assertIn("引用 Bob (@bob)", formatted)
-        self.assertIn("原推：https://x.com/alice/status/123456789", formatted)
+        self.assertNotIn("原推：", formatted)
+        self.assertNotIn("https://x.com/alice/status/123456789", formatted)
 
     async def test_falls_back_to_vxtwitter_when_fxtwitter_fails(self):
         vx_payload = {
@@ -175,6 +176,54 @@ class TweetFetchingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(tweet.photos), 1)
         self.assertEqual(len(tweet.videos), 1)
         self.assertEqual(tweet.videos[0].kind, "gif")
+
+    async def test_parses_animated_gif_from_fxtwitter_all_and_vxtwitter(self):
+        fx_payload = {
+            "code": 200,
+            "tweet": {
+                "id": "777",
+                "text": "GIF 测试",
+                "author": {"name": "GifUser", "screen_name": "gifuser"},
+                "media": {
+                    "all": [
+                        {
+                            "type": "animated_gif",
+                            "url": "https://video.twimg.com/tweet_video/FXGIF.mp4",
+                            "thumbnail_url": "https://pbs.twimg.com/tweet_video_thumb/FXGIF.jpg",
+                        }
+                    ]
+                },
+            },
+        }
+        downloader = AsyncMock()
+        downloader.fetch_json = AsyncMock(return_value=fx_payload)
+        tweet = await twitter_api.fetch_tweet("https://x.com/gifuser/status/777", downloader=downloader)
+        self.assertEqual(len(tweet.videos), 1)
+        self.assertEqual(tweet.videos[0].kind, "gif")
+        self.assertEqual(tweet.videos[0].url, "https://video.twimg.com/tweet_video/FXGIF.mp4")
+
+        vx_payload = {
+            "tweetID": "778",
+            "user_name": "GifUser2",
+            "user_screen_name": "gifuser2",
+            "text": "VX GIF 测试",
+            "media_extended": [
+                {
+                    "type": "animated_gif",
+                    "url": "https://video.twimg.com/tweet_video/VXGIF2.mp4",
+                    "thumbnail_url": "https://pbs.twimg.com/tweet_video_thumb/VXGIF2.jpg",
+                }
+            ],
+        }
+        downloader.fetch_json = AsyncMock(
+            side_effect=[
+                media_downloader.MediaDownloadError("FxTwitter 502", status_code=502),
+                vx_payload,
+            ]
+        )
+        tweet2 = await twitter_api.fetch_tweet("https://x.com/gifuser2/status/778", downloader=downloader)
+        self.assertEqual(len(tweet2.videos), 1)
+        self.assertEqual(tweet2.videos[0].kind, "gif")
 
 
 if __name__ == "__main__":

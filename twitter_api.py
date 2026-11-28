@@ -260,12 +260,15 @@ def _parse_fxtwitter_tweet(
     videos: list[TweetMedia] = []
     media = payload.get("media")
     if isinstance(media, dict):
+        seen_photo_urls: set[str] = set()
+        seen_video_urls: set[str] = set()
         for item in media.get("photos") or ():
             if not isinstance(item, dict):
                 continue
             photo_url = _upgrade_photo_url(str(item.get("url") or ""))
-            if not photo_url:
+            if not photo_url or photo_url in seen_photo_urls:
                 continue
+            seen_photo_urls.add(photo_url)
             photos.append(
                 TweetMedia(
                     kind="photo",
@@ -284,8 +287,14 @@ def _parse_fxtwitter_tweet(
             thumb_url = str(item.get("thumbnail_url") or "").strip()
             if not video_url and not thumb_url:
                 continue
+            dedupe_key = video_url or thumb_url
+            if dedupe_key in seen_video_urls:
+                continue
+            seen_video_urls.add(dedupe_key)
             raw_type = str(item.get("type") or "").strip().lower()
-            kind: Literal["video", "gif"] = "gif" if raw_type == "gif" else "video"
+            kind: Literal["video", "gif"] = (
+                "gif" if raw_type in {"gif", "animated_gif"} else "video"
+            )
             videos.append(
                 TweetMedia(
                     kind=kind,
@@ -297,6 +306,47 @@ def _parse_fxtwitter_tweet(
                     from_quote=from_quote,
                 )
             )
+        for item in media.get("all") or ():
+            if not isinstance(item, dict):
+                continue
+            raw_type = str(item.get("type") or "").strip().lower()
+            if raw_type in {"photo", "image"}:
+                photo_url = _upgrade_photo_url(str(item.get("url") or ""))
+                if not photo_url or photo_url in seen_photo_urls:
+                    continue
+                seen_photo_urls.add(photo_url)
+                photos.append(
+                    TweetMedia(
+                        kind="photo",
+                        url=photo_url,
+                        thumbnail_url=photo_url,
+                        width=_as_int(item.get("width")),
+                        height=_as_int(item.get("height")),
+                        alt_text=str(item.get("altText") or "").strip(),
+                        from_quote=from_quote,
+                    )
+                )
+            elif raw_type in {"video", "gif", "animated_gif"}:
+                video_url = _select_fx_video_url(item)
+                thumb_url = str(item.get("thumbnail_url") or "").strip()
+                if not video_url and not thumb_url:
+                    continue
+                dedupe_key = video_url or thumb_url
+                if dedupe_key in seen_video_urls or dedupe_key in seen_photo_urls:
+                    continue
+                seen_video_urls.add(dedupe_key)
+                kind = "gif" if raw_type in {"gif", "animated_gif"} else "video"
+                videos.append(
+                    TweetMedia(
+                        kind=kind,
+                        url=video_url,
+                        thumbnail_url=thumb_url,
+                        width=_as_int(item.get("width")),
+                        height=_as_int(item.get("height")),
+                        duration=_as_float(item.get("duration")),
+                        from_quote=from_quote,
+                    )
+                )
 
     raw_text = str(payload.get("text") or "")
     raw_text_obj = payload.get("raw_text")
@@ -382,10 +432,12 @@ def _parse_vxtwitter_tweet(
                         from_quote=from_quote,
                     )
                 )
-            elif media_type in {"video", "gif"}:
+            elif media_type in {"video", "gif", "animated_gif"}:
                 if not media_url and not thumb_url:
                     continue
-                kind: Literal["video", "gif"] = "gif" if media_type == "gif" else "video"
+                kind: Literal["video", "gif"] = (
+                    "gif" if media_type in {"gif", "animated_gif"} else "video"
+                )
                 videos.append(
                     TweetMedia(
                         kind=kind,
@@ -403,7 +455,8 @@ def _parse_vxtwitter_tweet(
             if not media_url:
                 continue
             if _is_mp4_url(media_url):
-                videos.append(TweetMedia(kind="video", url=media_url, from_quote=from_quote))
+                kind = "gif" if "/tweet_video/" in urlsplit(media_url).path.lower() else "video"
+                videos.append(TweetMedia(kind=kind, url=media_url, from_quote=from_quote))
             else:
                 upgraded = _upgrade_photo_url(media_url)
                 photos.append(
@@ -501,7 +554,7 @@ def format_tweet_text(
     include_quote: bool = True,
     notes: Sequence[str] = (),
 ) -> str:
-    """Format tweet metadata, body text, optional quote tweet, and source link."""
+    """Format tweet metadata, body text, optional quote tweet, and notes."""
     header = f"{tweet.author_name} (@{tweet.author_screen_name})"
     if tweet.created_at:
         header = f"{header} · {tweet.created_at}"
@@ -526,8 +579,5 @@ def format_tweet_text(
         clean_note = str(note or "").strip()
         if clean_note:
             sections.append(f"提示：{clean_note}")
-
-    if tweet.url:
-        sections.append(f"原推：{tweet.url}")
 
     return "\n\n".join(sections)

@@ -116,13 +116,16 @@ class MediaDownloaderTests(unittest.IsolatedAsyncioTestCase):
                 address_lookup=public_lookup,
                 max_video_bytes=1024 * 1024,
             ) as downloader:
-                with self.assertRaises(media_downloader.MediaTooLargeError):
+                with self.assertRaises(media_downloader.MediaTooLargeError) as ctx:
                     await downloader.download_video_to_file(
                         "https://video.twimg.com/ext_tw_video/1/vid/huge.mp4",
                         dest_dir=dest,
                     )
+                self.assertEqual(ctx.exception.limit_bytes, 1024 * 1024)
+                self.assertIn("1 MB", str(ctx.exception))
             # Only the first successful video file should remain; overflow file was unlinked.
             self.assertEqual(len(list(dest.glob("*.mp4"))), 1)
+            self.assertEqual(media_downloader.DEFAULT_MAX_VIDEO_BYTES, 50 * 1024 * 1024)
 
     async def test_follows_allowlisted_redirect_and_blocks_external_redirect(self):
         async def public_lookup(_host: str, _port: int):
